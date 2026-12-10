@@ -2,8 +2,20 @@
 
 A Python project under development.
 
-## Run
+## Install and run
 
 ```powershell
-python main.py
+python -m pip install -e .
+```
+
+Show available commands:
+
+```powershell
+pyos --help
+```
+
+Run the system monitor:
+
+```powershell
+pyos monitor
 ```
