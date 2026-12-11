@@ -1,21 +1,10 @@
 # pyos
 
-A Python project under development.
+A compact CLI for monitoring resources, inspecting processes, and working with files. Requires Python 3.10+ and psutil. Works on Windows, Linux, and macOS; some process details require elevated permissions.
 
-## Install and run
+## Install
 
 ```powershell
 python -m pip install -e .
-```
-
-Show available commands:
-
-```powershell
 pyos --help
-```
-
-Run the system monitor:
-
-```powershell
-pyos monitor
 ```

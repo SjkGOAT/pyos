@@ -1,7 +1,7 @@
 [project]
 name = "pyos"
-version = "0.1.0"
-description = "A Python project under development."
+version = "0.2.0"
+description = "A compact CLI for resource monitoring, process management, and file operations."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["psutil>=5.9"]
