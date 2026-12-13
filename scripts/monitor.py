@@ -1,17 +1,20 @@
-import json
+import sys
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
 import psutil
 
-from scripts.common import History, output, percent, positive_float, positive_int
+from scripts import dashboard
+from scripts.common import History, output, percent, positive_float, positive_int, write_json
 
 
 def register(subparsers):
     parser = subparsers.add_parser("monitor", help="Monitor resources, alerts and history.")
     parser.add_argument("--watch", action="store_true", help="Sample continuously until interrupted.")
-    parser.add_argument("--interval", type=positive_float, default=1.0, help="Seconds per sample (default: 1).")
+    parser.add_argument("--tui", action="store_true", help="Refresh a live terminal dashboard until interrupted.")
+    parser.add_argument("--interval", type=positive_float, help="Seconds per sample (default 1).")
     parser.add_argument("--count", type=positive_int, help="Stop after this many samples.")
     parser.add_argument("--disk", type=Path, default=Path(Path.cwd().anchor), help="Path on the disk to monitor.")
     parser.add_argument("--processes", type=positive_int, default=0, metavar="N", help="Include the top N processes by CPU usage.")
@@ -111,17 +114,24 @@ def sample(interval, disk_path, process_limit=0, thresholds=None):
 
 
 def system_monitor(args):
+    if args.tui and (args.json or not sys.stdout.isatty()):
+        raise ValueError("--tui requires an interactive terminal with text output.")
     disk_path = args.disk.expanduser().resolve(strict=True)
     thresholds = {resource: getattr(args, f"{resource}_threshold") for resource in ("cpu", "memory", "disk")}
     history = History(args.history_db) if args.record else None
-    count = args.count if args.count is not None else (None if args.watch else 1)
+    count = args.count if args.count is not None else (None if args.watch or args.tui else 1)
+    limit = args.processes or (8 if args.tui else 0)
     completed = 0
-    while count is None or completed < count:
-        data = sample(args.interval, disk_path, args.processes, thresholds)
-        if history is not None:
-            history.add("monitor", data)
-        output(data, args)
-        completed += 1
+    with dashboard.terminal() if args.tui else nullcontext():
+        while count is None or completed < count:
+            data = sample(args.interval or 1.0, disk_path, limit, thresholds)
+            if history is not None:
+                history.add("monitor", data)
+            if args.tui:
+                dashboard.refresh(data)
+            else:
+                output(data, args)
+            completed += 1
     return 0
 
 
@@ -153,7 +163,6 @@ def summarize(rows):
 def monitor_report(args):
     report = summarize(History(args.history_db).list("monitor", args.limit))
     if args.output is not None:
-        with args.output.expanduser().open("x", encoding="utf-8") as stream:
-            stream.write(json.dumps(report, indent=2) + "\n")
+        write_json(args.output, report)
     output(report, args)
     return 0

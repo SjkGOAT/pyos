@@ -3,3 +3,4 @@ pyos.egg-info/
 scripts/__pycache__/
 build/
 dist/
+tests/__pycache__/

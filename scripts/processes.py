@@ -14,7 +14,7 @@ def list_options(parser):
 
 
 def register(subparsers):
-    parser = subparsers.add_parser("processes", aliases=["ps"], help="List, inspect, and control processes.")
+    parser = subparsers.add_parser("process", aliases=["processes", "ps"], help="List, inspect, and control processes.")
     list_options(parser)
     parser.set_defaults(func=list_processes)
     commands = parser.add_subparsers(dest="process_command")

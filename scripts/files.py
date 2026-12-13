@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scripts.common import History, data_dir, output, positive_int
+from scripts.common import History, data_dir, is_link, output, positive_int, safe_path
 
 
 def register(subparsers):
@@ -53,11 +53,6 @@ def register(subparsers):
 
 def timestamp(value):
     return datetime.fromtimestamp(value, timezone.utc).isoformat()
-
-
-def is_link(path):
-    info = path.lstat()
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
 def metadata(path):
@@ -180,14 +175,6 @@ def search_files(root, args, result):
             result["warnings"].append(str(exc))
     result["limit_reached"] = False
     return result
-
-
-def safe_path(path):
-    path = Path(os.path.abspath(path.expanduser()))
-    for part in (path, *path.parents):
-        if os.path.lexists(part) and is_link(part):
-            raise ValueError(f"Symbolic links and junctions are not allowed: {part}")
-    return path
 
 
 def validate_plan(plan, history_path):
