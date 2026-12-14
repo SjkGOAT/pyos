@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +9,9 @@ from unittest.mock import MagicMock, patch
 
 import psutil
 
-from scripts import monitor
+from pyos import dashboard, monitor
+from pyos.common import History
+from tests.support import CliTest
 
 
 class MonitorTests(unittest.TestCase):
@@ -99,6 +102,46 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(monitor.monitor_report(args), 0)
             self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["samples"], 0)
             self.assertFalse(args.history_db.exists())
+
+
+class MonitorCommands(CliTest):
+    def test_targeted_monitor_records_alerts_and_reports(self):
+        self.settings(monitor={"interval": 0.02, "memory_threshold": 0})
+        result = self.cli("monitor", "--pid", os.getpid(), "--record", "--cpu-threshold", 0)
+        self.assertEqual([p["pid"] for p in result["processes"]], [os.getpid()])
+        self.assertEqual(len(result["alerts"]), 2)
+        self.assertIn("! CPU", dashboard.frame(result, 80, 24))
+        compact = dashboard.frame(result, 25, 8).splitlines()
+        self.assertEqual(len(compact), 7)
+        self.assertTrue(all(len(row) < 25 for row in compact))
+        report = self.cli("monitor", "report")
+        self.assertEqual(report["processes"][0]["samples"], 1)
+        self.assertEqual(report["alerts"], 2)
+        self.assertIn("%", self.cli("monitor", "report", json_output=False))
+        alerts = self.cli("monitor", "alerts", "--resource", "memory")
+        self.assertEqual([row["resource"] for row in alerts], ["memory"])
+        self.assertEqual(alerts[0]["timestamp"], result["timestamp"])
+
+    def test_alert_limit_only_counts_matches(self):
+        self.settings()
+        history = History(self.db)
+        alert = {"resource": "disk", "percent": 95, "threshold": 90}
+        match = history.add("monitor", {"alerts": [alert]})
+        history.add("monitor", {"alerts": []})
+        alerts = self.cli("monitor", "alerts", "--limit", 1)
+        self.assertEqual([row["id"] for row in alerts], [match])
+
+    def test_pid_reuse_keeps_process_reports_separate(self):
+        samples = [{"processes": [{"pid": 7, "name": "job", "cpu_percent": cpu,
+                                   "memory_percent": 1, "create_time": created}]}
+                   for cpu, created in [(50, 100), (30, 100), (80, 200)]]
+        newer, older = monitor.process_report(samples)
+        self.assertEqual(newer["samples"], 1)
+        self.assertEqual(older["cpu_percent"], {"average": 40, "peak": 50})
+
+    def test_dashboard_rejects_json(self):
+        self.assertIn("interactive", self.cli("monitor", "--tui", config=False, code=1)["error"])
+        self.assertFalse(self.db.exists())
 
 
 if __name__ == "__main__":

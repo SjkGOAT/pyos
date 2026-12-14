@@ -2,7 +2,7 @@ import os
 import shutil
 from contextlib import contextmanager
 
-from scripts.common import display
+from .common import display, printable
 
 
 @contextmanager
@@ -11,9 +11,11 @@ def terminal():
         import ctypes
 
         console = ctypes.windll.kernel32
-        handle = console.GetStdHandle(-11)
+        console.GetStdHandle.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(console.GetStdHandle(-11))
         mode = ctypes.c_ulong()
-        if not console.GetConsoleMode(handle, ctypes.byref(mode)) or not console.SetConsoleMode(handle, mode.value | 4):
+        available = console.GetConsoleMode(handle, ctypes.byref(mode))
+        if not available or not console.SetConsoleMode(handle, mode.value | 4):
             raise OSError("This terminal does not support live updates.")
     try:
         print("\033[?1049h\033[?25l", end="", flush=True)
@@ -34,8 +36,11 @@ def frame(data, width, height):
     bar_size = max(4, min(36, width - 17))
     alerts = {alert["resource"] for alert in data["alerts"]}
     lines = [f"pyos   {data['timestamp']}   Ctrl+C to stop", "-" * width]
-    for key, label, value in (("cpu", "CPU", data["cpu_percent"]), ("memory", "RAM", data["memory"]["percent"]),
-                              ("disk", "Disk", data["disk"]["percent"])):
+    for key, label, value in (
+        ("cpu", "CPU", data["cpu_percent"]),
+        ("memory", "RAM", data["memory"]["percent"]),
+        ("disk", "Disk", data["disk"]["percent"]),
+    ):
         mark = "!" if key in alerts else " "
         filled = round(value * bar_size / 100)
         bar = "=" * filled + " " * (bar_size - filled)
@@ -48,8 +53,8 @@ def frame(data, width, height):
     if data["processes"]:
         lines.extend(("", "     PID     CPU     RAM   PROCESS"))
         for row in data["processes"]:
-            name = "".join(c if c.isprintable() else "?" for c in row["name"])
-            lines.append(f"{row['pid']:8d}  {row['cpu_percent']:5.1f}%  {row['memory_percent']:5.1f}%   {name}")
+            cpu, ram = row["cpu_percent"], row["memory_percent"]
+            lines.append(f"{row['pid']:8d}  {cpu:5.1f}%  {ram:5.1f}%   {printable(row['name'])}")
     return "\n".join(line[:width] for line in lines[:max(1, height - 1)])
 
 

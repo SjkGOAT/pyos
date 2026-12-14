@@ -7,7 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from main import main
+from pyos.cli import main
 
 
 class CliTest(unittest.TestCase):
@@ -18,7 +18,8 @@ class CliTest(unittest.TestCase):
         self.config = self.root / "config.json"
         self.db = self.root / "history.sqlite3"
         self.log = self.root / "pyos.log"
-        env = patch.dict(os.environ, PYOS_CONFIG="", LOCALAPPDATA=str(self.root), XDG_STATE_HOME=str(self.root))
+        state = str(self.root)
+        env = patch.dict(os.environ, PYOS_CONFIG="", LOCALAPPDATA=state, XDG_STATE_HOME=state)
         env.start()
         self.addCleanup(env.stop)
 

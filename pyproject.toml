@@ -7,18 +7,17 @@ requires-python = ">=3.10"
 dependencies = ["psutil>=5.9"]
 
 [project.scripts]
-pyos = "main:main"
+pyos = "pyos.cli:main"
 
 [build-system]
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["main"]
-packages = ["scripts"]
+packages = ["pyos"]
 
 [tool.setuptools.dynamic]
-version = {attr = "scripts.common.__version__"}
+version = {attr = "pyos.common.__version__"}
 
 [tool.ruff]
 line-length = 110

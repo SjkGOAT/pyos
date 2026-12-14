@@ -1,14 +1,15 @@
-import hashlib
 import json
+import ntpath
 import os
 import re
 import stat
 import zlib
 from contextlib import contextmanager
+from fnmatch import fnmatch
 from pathlib import PureWindowsPath
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
-from scripts.common import is_link, safe_path
+from .common import check_unchanged, copy_and_hash, is_link, safe_path
 
 COMPRESSION = {"deflate": ZIP_DEFLATED, "stored": ZIP_STORED}
 MANIFEST = "manifest.json"
@@ -18,12 +19,13 @@ def check_name(name):
     if not isinstance(name, str) or not name or any(c in name for c in '\\:*?"<>|'):
         raise ValueError(f"Unsafe archive path {name!r}.")
     for part in name.split("/"):
-        reserved = os.path.isreserved(part) if hasattr(os.path, "isreserved") else PureWindowsPath(part).is_reserved()
+        reserved = (ntpath.isreserved(part) if hasattr(ntpath, "isreserved")
+                    else PureWindowsPath(part).is_reserved())
         if not part or part.endswith((".", " ")) or reserved or min(part) < " ":
             raise ValueError(f"Unsafe archive path {name!r}.")
 
 
-def entries(source):
+def entries(source, exclude=()):
     if source.is_file():
         check_name(source.name)
         yield source, source.name
@@ -33,6 +35,8 @@ def entries(source):
 
     def walk(folder):
         for path in sorted(folder.iterdir()):
+            if any(fnmatch(path.name, pattern) for pattern in exclude):
+                continue
             if is_link(path) or not (path.is_file() or path.is_dir()):
                 raise ValueError(f"Backups require regular files and directories: {path}")
             relative = path.relative_to(source).as_posix()
@@ -44,31 +48,24 @@ def entries(source):
     yield from walk(source)
 
 
-def copy_and_hash(incoming, outgoing=None):
-    digest = hashlib.sha256()
-    for chunk in iter(lambda: incoming.read(1024 * 1024), b""):
-        digest.update(chunk)
-        if outgoing is not None:
-            outgoing.write(chunk)
-    return digest.hexdigest()
-
-
-def write(path, source, profile, created, compression):
+def write(path, source, profile, created, compression, exclude=()):
     manifest = {"format": "pyos-1", "created_at": created, "source": str(source), "profile": profile,
                 "directories": [], "files": []}
+    if exclude:
+        manifest["exclude"] = list(exclude)
     with ZipFile(path, "x", compression=COMPRESSION[compression], strict_timestamps=False) as archive:
-        for item, name in entries(source):
+        for item, name in entries(source, exclude):
             if item.is_dir():
                 manifest["directories"].append(name)
                 continue
             info = item.stat()
             with item.open("rb") as incoming, archive.open(f"data/{name}", "w", force_zip64=True) as outgoing:
                 digest = copy_and_hash(incoming, outgoing)
-            current = item.stat()
-            if not os.path.samestat(info, current) or (info.st_size, info.st_mtime_ns) != (current.st_size, current.st_mtime_ns):
-                raise OSError(f"File changed during backup: {item}")
-            manifest["files"].append({"path": name, "size": info.st_size, "sha256": digest,
-                                      "mtime_ns": info.st_mtime_ns, "mode": stat.S_IMODE(info.st_mode) & 0o777})
+            check_unchanged(item, info)
+            manifest["files"].append({
+                "path": name, "size": info.st_size, "sha256": digest,
+                "mtime_ns": info.st_mtime_ns, "mode": stat.S_IMODE(info.st_mode) & 0o777,
+            })
         archive.writestr(MANIFEST, json.dumps(manifest, separators=(",", ":")))
     return manifest
 
@@ -108,11 +105,13 @@ def read_manifest(archive):
         name = row.get("path")
         validate_path(name)
         member = f"data/{name}"
-        if member not in names or type(row.get("size")) is not int or archive.getinfo(member).file_size != row["size"]:
+        size = row.get("size")
+        if member not in names or type(size) is not int or archive.getinfo(member).file_size != size:
             raise ValueError(f"Missing or incorrect size for {name!r}.")
         if not isinstance(row.get("sha256"), str) or not re.fullmatch("[0-9a-f]{64}", row["sha256"]):
             raise ValueError(f"Invalid checksum for {name!r}.")
-        if type(row.get("mtime_ns")) is not int or type(row.get("mode")) is not int or not 0 <= row["mode"] <= 0o777:
+        mode = row.get("mode")
+        if type(row.get("mtime_ns")) is not int or type(mode) is not int or not 0 <= mode <= 0o777:
             raise ValueError(f"Invalid metadata for {name!r}.")
     if len(names) != len(files) + 1:
         raise ValueError("Archive contains unlisted files.")

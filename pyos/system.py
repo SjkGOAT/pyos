@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 
 import psutil
 
-from scripts import disk
-from scripts.common import output
+from . import disk
+from .common import output
 
 
 def os_info():
@@ -25,9 +25,12 @@ def cpu():
         frequency = psutil.cpu_freq()
     except (OSError, NotImplementedError, psutil.Error):
         frequency = None
-    return {"model": platform.processor() or platform.machine(), "physical_cores": psutil.cpu_count(logical=False),
-            "logical_cores": psutil.cpu_count(), "frequency_mhz": frequency.current if frequency else None,
-            "percent": psutil.cpu_percent(interval=0.1)}
+    return {
+        "model": platform.processor() or platform.machine(),
+        "physical_cores": psutil.cpu_count(logical=False), "logical_cores": psutil.cpu_count(),
+        "frequency_mhz": frequency.current if frequency else None,
+        "percent": psutil.cpu_percent(interval=0.1),
+    }
 
 
 def memory():

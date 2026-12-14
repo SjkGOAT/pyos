@@ -4,12 +4,13 @@ from unittest.mock import MagicMock, patch
 
 import psutil
 
-from scripts import processes
+from pyos import processes
 
 
 class ProcessTests(unittest.TestCase):
     def args(self, **values):
-        defaults = dict(pid=42, action="terminate", yes=False, dry_run=False, create_time=None, timeout=1, history_db=None, json=True)
+        defaults = dict(pid=42, action="terminate", yes=False, dry_run=False, create_time=None,
+                        timeout=1, history_db=None, json=True)
         return SimpleNamespace(**(defaults | values))
 
     def process(self, created=123.0):
@@ -120,15 +121,13 @@ class ProcessTests(unittest.TestCase):
     @patch.object(processes.time, "sleep")
     @patch.object(processes.psutil, "process_iter")
     def test_listing_search_sort_and_disappearing_processes(self, iterator, sleep, output):
-        worker, helper, vanished, idle = MagicMock(pid=20), MagicMock(pid=30), MagicMock(pid=40), MagicMock(pid=0)
-        worker.as_dict.return_value = dict(pid=20, name="worker", cmdline=["task"], username="me", status="running", create_time=1, memory_info=SimpleNamespace(rss=200), memory_percent=2)
-        helper.as_dict.return_value = dict(pid=30, name="helper", cmdline=["task"], username="me", status="running", create_time=2, memory_info=SimpleNamespace(rss=100), memory_percent=1)
-        worker.cpu_percent.side_effect = [0, 10]
-        helper.cpu_percent.side_effect = [0, 20]
-        worker.name.return_value = "worker"
-        helper.name.return_value = "helper"
-        worker.cmdline.return_value = ["task"]
-        helper.cmdline.return_value = ["task"]
+        worker, helper, vanished, idle = (MagicMock(pid=pid) for pid in (20, 30, 40, 0))
+        for proc, name, cpu, memory in ((worker, "worker", 10, 2), (helper, "helper", 20, 1)):
+            proc.as_dict.return_value = dict(name=name, status="running", memory_percent=memory,
+                                             memory_info=SimpleNamespace(rss=memory * 100))
+            proc.cpu_percent.side_effect = [0, cpu]
+            proc.name.return_value = name
+            proc.cmdline.return_value = ["task"]
         vanished.as_dict.side_effect = psutil.NoSuchProcess(40)
         iterator.return_value = [idle, worker, helper, vanished]
         args = self.args(search="TASK", sort="cpu", limit=1, interval=0.1)

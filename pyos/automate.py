@@ -6,9 +6,9 @@ import time
 from datetime import datetime
 from string import Template
 
-from scripts import backup
-from scripts.common import History, output, positive_float, positive_int
-from scripts.config import relative_to_config, task_order
+from . import backup
+from .common import History, output, positive_float, positive_int, printable
+from .config import relative_to_config, task_order
 
 
 def register(commands):
@@ -21,15 +21,17 @@ def register(commands):
     schedule.add_argument("--watch", action="store_true", help="Keep checking until interrupted.")
     schedule.add_argument("--interval", type=positive_float, default=30, help="Seconds between checks.")
     for command in (run, schedule):
-        command.add_argument("--var", action="append", default=[], metavar="NAME=VALUE", help="Override a variable.")
-        command.add_argument("--dry-run", action="store_true", help="Show the plan without executing or recording it.")
+        command.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",
+                             help="Override a variable.")
+        command.add_argument("--dry-run", action="store_true", help="Show the plan without running tasks.")
     logs = actions.add_parser("logs", aliases=["history"], help="Show recent task results.")
     logs.add_argument("--limit", type=positive_int, default=20)
     parser.set_defaults(func=dispatch)
 
 
 def variables(args):
-    values = {"python": sys.executable, "config_dir": str(args.config.parent), **args.settings.get("variables", {})}
+    values = {"python": sys.executable, "config_dir": str(args.config.parent)}
+    values.update(args.settings.get("variables", {}))
     for pair in args.var:
         key, separator, value = pair.partition("=")
         if not separator or not key.isidentifier():
@@ -38,10 +40,10 @@ def variables(args):
     return values
 
 
-def plan(args, tasks, names):
+def plan(args, tasks, names, skip=()):
     values = variables(args)
     steps = []
-    for name in task_order(tasks, names):
+    for name in task_order(tasks, names, skip):
         task = tasks[name]
         step = {"task": name, "retries": task.get("retries", 0), "depends_on": task.get("depends_on", [])}
         if "backup" in task:
@@ -52,6 +54,8 @@ def plan(args, tasks, names):
                 cwd = Template(task.get("cwd", ".")).substitute(values)
             except (ValueError, KeyError) as exc:
                 raise ValueError(f"Invalid variable in task {name!r}: {exc}") from exc
+            if not step["command"][0].strip() or not cwd.strip():
+                raise ValueError(f"Task {name!r} has an empty executable or directory after expansion.")
             step["cwd"] = relative_to_config(cwd, args.config)
             if not step["cwd"].is_dir():
                 raise NotADirectoryError(f"Task {name!r} requires a directory: {step['cwd']}")
@@ -64,7 +68,8 @@ def run_command(step, timeout):
         try:
             result = subprocess.run(step["command"], cwd=step["cwd"], stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
-            details = {"status": "completed" if result.returncode == 0 else "failed", "exit_code": result.returncode}
+            status = "completed" if result.returncode == 0 else "failed"
+            details = {"status": status, "exit_code": result.returncode}
         except subprocess.TimeoutExpired:
             details = {"status": "failed", "error": f"Timed out after {timeout} seconds."}
         length = log.seek(0, os.SEEK_END)
@@ -96,19 +101,19 @@ def execute(step, task, history):
     return {"task": step["task"], "status": attempts[-1]["status"], "attempts": attempts}
 
 
-def run_tasks(args, names, history, day=None):
+def run_tasks(args, names, history, day=None, prior=None):
     tasks = args.settings.get("tasks", {})
-    steps = plan(args, tasks, names)
+    prior = prior or {}
+    steps = plan(args, tasks, names, prior)
     if args.dry_run:
         return {"status": "preview", "steps": steps}
-    if day:
-        names = [name for name in names if history.claim_schedule(args.config, name, day)]
-        selected = set(task_order(tasks, names))
-        steps = [step for step in steps if step["task"] in selected]
+    scheduled = {step["task"] for step in steps if day and "schedule" in tasks[step["task"]]}
     if steps:
         history.prepare()
+    if scheduled and not history.claim_schedules(args.config, scheduled, day):
+        return {"status": "completed", "steps": []}
     results = []
-    failed = set()
+    failed = {name for name, status in prior.items() if status != "completed"}
     for step in steps:
         name = step["task"]
         task = tasks[name]
@@ -121,19 +126,28 @@ def run_tasks(args, names, history, day=None):
             failed.add(name)
         if day:
             result["scheduled_for"] = day
-        result["record_id"] = history.add("automate", result)
+        config = args.config if name in scheduled else None
+        result["record_id"] = history.add("automate", result, schedule=config)
         if task.get("notify"):
-            print(f"pyos {name} {result['status']}", file=sys.stderr, flush=True)
+            print(f"pyos {printable(name)} {result['status']}", file=sys.stderr, flush=True)
         results.append(result)
-    return {"status": "failed" if failed else "completed", "steps": results}
+    success = all(result["status"] == "completed" for result in results)
+    return {"status": "completed" if success else "failed", "steps": results}
 
 
 def due_tasks(args, history, now):
     day = now.date().isoformat()
-    done = history.scheduled_today(args.config, day)
-    names = [name for name, task in args.settings.get("tasks", {}).items()
-             if "schedule" in task and task["schedule"] <= now.strftime("%H:%M") and name not in done]
-    return run_tasks(args, names, history, day)
+    current = now.strftime("%H:%M")
+    tasks = args.settings.get("tasks", {})
+    prior = history.scheduled_today(args.config, day)
+    names = [name for name, task in tasks.items() if "schedule" in task and task["schedule"] <= current]
+    running = {name for name, status in prior.items() if status == "running"}
+    if running:
+        for name in task_order(tasks, names, prior):
+            if running.intersection(tasks[name].get("depends_on", [])):
+                running.add(name)
+        names = [name for name in names if name not in running]
+    return run_tasks(args, names, history, day, prior)
 
 
 def dispatch(args):

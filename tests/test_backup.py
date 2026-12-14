@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
-from scripts import archive
+from pyos import archive
 from tests.support import CliTest
 
 
@@ -55,6 +55,28 @@ class BackupTests(CliTest):
         self.assertEqual(result["file_count"], 2)
         self.assertFalse(self.db.exists())
         self.assertFalse(self.destination.exists())
+
+    def test_profile_and_cli_exclusions_match_preview_and_manifest(self):
+        profile = {"source": "docs", "destination": "copies", "exclude": ["cache", "*.tmp"]}
+        self.settings(backups={"default": profile})
+        cache = self.source / "nested" / "cache"
+        cache.mkdir()
+        (cache / "temp.txt").write_bytes(b"skip")
+        (self.source / "nested" / "skip.tmp").write_bytes(b"skip")
+        preview = self.cli("backup", "create", "--exclude", "zero", "--dry-run")
+        self.assertEqual(preview["file_count"], 1)
+        self.assertEqual(preview["total_bytes"], self.document.stat().st_size)
+        path = self.create("--exclude", "zero")
+        manifest = self.cli("backup", "manifest", path)
+        self.assertEqual(manifest["exclude"], ["cache", "*.tmp", "zero"])
+        self.assertEqual([row["path"] for row in manifest["files"]], ["nested/notes.txt"])
+        self.assertNotIn("nested/cache", manifest["directories"])
+        self.assertTrue((cache / "temp.txt").is_file())
+
+    def test_invalid_exclusion_is_rejected_before_creation(self):
+        self.cli("backup", "create", "--exclude", "nested/*.tmp", code=1)
+        self.assertFalse(self.destination.exists())
+        self.assertFalse(self.db.exists())
 
     def test_single_file_and_custom_source_retention(self):
         first = self.create(self.document)

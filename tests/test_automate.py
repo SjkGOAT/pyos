@@ -4,8 +4,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts import automate
-from scripts.common import History
+from pyos import automate
+from pyos.common import History
 from tests.support import CliTest
 
 
@@ -45,7 +45,8 @@ class AutomationTests(CliTest):
         self.assertEqual(self.cli("automate", "logs")[0]["data"]["status"], "completed")
 
     def test_retry_then_success_uses_config_directory(self):
-        script = "from pathlib import Path\np = Path('marker')\nexists = p.exists()\np.touch()\nexit(0 if exists else 1)"
+        script = ("from pathlib import Path\np = Path('marker')\nexists = p.exists()\n"
+                  "p.touch()\nraise SystemExit(0 if exists else 1)")
         self.settings(tasks={"retry": command(script, retries=2, retry_delay=0)})
         result = self.cli("automate", "run", "retry")
         self.assertEqual([attempt["exit_code"] for attempt in result["steps"][0]["attempts"]], [1, 0])
@@ -93,6 +94,36 @@ class AutomationTests(CliTest):
             self.cli("automate", "run", "test", code=1)
         run.assert_not_called()
 
+    def test_later_schedule_reuses_today_scheduled_dependencies(self):
+        self.settings(tasks={
+            "setup": command("pass"),
+            "first": command("pass", schedule="01:00", depends_on=["setup"]),
+            "second": command("pass", schedule="02:00", depends_on=["first"]),
+        })
+        with patch.object(automate, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 3, 3, 1, 0)
+            self.assertEqual(len(self.cli("automate", "schedule")["steps"]), 2)
+            clock.now.return_value = datetime(2026, 3, 3, 2, 0)
+            for flags in (("--dry-run",), ()):
+                result = self.cli("automate", "schedule", *flags)
+                self.assertEqual([step["task"] for step in result["steps"]], ["second"])
+            self.assertEqual(len(self.cli("automate", "run", "second")["steps"]), 3)
+
+    def test_failed_schedule_blocks_later_dependents(self):
+        self.settings(tasks={
+            "first": command("raise SystemExit(1)", schedule="01:00"),
+            "second": command("pass", schedule="02:00", depends_on=["first"]),
+        })
+        with patch.object(automate, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 3, 3, 1, 0)
+            self.cli("automate", "schedule", code=1)
+            clock.now.return_value = datetime(2026, 3, 3, 2, 0)
+            with patch.object(automate.subprocess, "run") as run:
+                result = self.cli("automate", "schedule", code=1)
+                run.assert_not_called()
+        self.assertEqual(len(result["steps"]), 1)
+        self.assertEqual(result["steps"][0]["blocked_by"], ["first"])
+
     def test_nightly_backup_uses_selected_profile(self):
         profile = {"source": "documents", "destination": "archive"}
         (self.root / "documents").mkdir()
@@ -109,6 +140,24 @@ class AutomationTests(CliTest):
         self.assertFalse(History(self.db).claim_schedule(self.config, "task", "2026-03-03"))
         self.assertTrue(history.claim_schedule(self.root / "other", "task", "2026-03-03"))
         self.assertTrue(history.claim_schedule(self.config, "task", "2026-03-04"))
+
+    def test_competing_schedules_do_not_partially_claim_tasks(self):
+        history = History(self.db)
+        day = "2026-03-03"
+        self.assertTrue(history.claim_schedule(self.config, "first", day))
+        self.assertFalse(history.claim_schedules(self.config, ["second", "first"], day))
+        self.assertEqual(history.scheduled_today(self.config, day), {"first": "running"})
+        self.settings(tasks={
+            "first": command("pass", schedule="01:00"),
+            "second": command("pass", schedule="02:00", depends_on=["first"]),
+            "third": command("pass", schedule="02:00"),
+        })
+        with patch.object(automate, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 3, 3, 2, 0)
+            self.assertEqual([s["task"] for s in self.cli("automate", "schedule")["steps"]], ["third"])
+            result = {"task": "first", "status": "completed", "scheduled_for": day}
+            history.add("automate", result, schedule=self.config)
+            self.assertEqual([s["task"] for s in self.cli("automate", "schedule")["steps"]], ["second"])
 
     def test_invalid_configurations(self):
         for tasks in (

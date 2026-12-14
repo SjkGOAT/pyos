@@ -5,9 +5,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scripts import archive
-from scripts.common import History, data_dir, output, positive_int, safe_path
-from scripts.config import relative_to_config
+from . import archive
+from .common import History, confirmation, data_dir, output, positive_int, preview, safe_path
+from .config import relative_to_config, validate_exclusions
 
 
 def register(commands):
@@ -15,12 +15,13 @@ def register(commands):
     actions = parser.add_subparsers(dest="backup_action", required=True)
     actions.add_parser("profiles", help="Show configured backup profiles.")
     create = actions.add_parser("create", help="Create a verified backup of a file or directory.")
-    create.add_argument("source", nargs="?", type=Path, help="Source path, defaulting to the profile or current directory.")
+    create.add_argument("source", nargs="?", type=Path, help="Override the profile source (defaults to .).")
     create.add_argument("--compression", choices=archive.COMPRESSION)
-    create.add_argument("--dry-run", action="store_true")
+    create.add_argument("--exclude", action="append", metavar="GLOB", help="Skip names at any depth.")
+    create.add_argument("--dry-run", action="store_true", help="Count files and bytes without writing.")
     listing = actions.add_parser("list", help="List archives for a profile.")
     prune = actions.add_parser("prune", help="Preview removal of older archives for a profile.")
-    prune.add_argument("--source", type=Path, help="Match this original source instead of the profile source.")
+    prune.add_argument("--source", type=Path, help="Override the original source to match.")
     prune.add_argument("--keep", type=positive_int, help="Retain this many newest backups.")
     for command in (create, listing, prune):
         command.add_argument("--profile", help="Select a configured profile (default 'default').")
@@ -32,8 +33,7 @@ def register(commands):
         command.add_argument("archive", type=Path)
     restore.add_argument("--destination", type=Path, required=True, help="New directory to create.")
     for command in (restore, prune):
-        command.add_argument("--yes", action="store_true", help="Apply the previewed operation.")
-        command.add_argument("--dry-run", action="store_true", help="Only preview, even with --yes.")
+        confirmation(command)
     history = actions.add_parser("history", help="Show recorded backup actions.")
     history.add_argument("--limit", type=positive_int, default=20)
     parser.set_defaults(func=run)
@@ -69,8 +69,10 @@ def create_backup(options, history, dry_run=False):
         raise NotADirectoryError(f"Expected a destination directory: {target}")
     if not source.is_dir() and not source.is_file():
         raise FileNotFoundError(f"Source does not exist or is not a regular file or directory: {source}")
+    exclude = options.get("exclude", [])
+    validate_exclusions(exclude)
     if dry_run:
-        sizes = (item.stat().st_size for item, _ in archive.entries(source) if item.is_file())
+        sizes = (item.stat().st_size for item, _ in archive.entries(source, exclude) if item.is_file())
         count = total = 0
         for size in sizes:
             count += 1
@@ -84,7 +86,7 @@ def create_backup(options, history, dry_run=False):
     path = target / name
     with tempfile.TemporaryDirectory(dir=target) as staging:
         temp = Path(staging) / name
-        archive.write(temp, source, options["profile"], now.isoformat(), options["compression"])
+        archive.write(temp, source, options["profile"], now.isoformat(), options["compression"], exclude)
         with archive.open_backup(temp) as (reader, manifest):
             archive.verify(reader, manifest)
         if os.path.lexists(path):
@@ -150,7 +152,7 @@ def inspect_backup(args, history):
         if os.path.lexists(target):
             raise FileExistsError(f"Restore requires a new directory: {target}")
         result.update(operation="restore", destination=str(target), status="preview")
-        if not args.yes or args.dry_run:
+        if preview(args):
             archive.verify(reader, manifest)
             return result
         history.prepare()
@@ -182,10 +184,12 @@ def run(args):
             if getattr(args, key, None) is not None:
                 options[key] = getattr(args, key)
         if action == "create":
+            if args.exclude:
+                options["exclude"] = options.get("exclude", []) + args.exclude
             result = create_backup(options, history, args.dry_run)
         elif action == "list":
             result = list_backups(options)
         else:
-            result = prune_backups(options, history, args.dry_run or not args.yes)
+            result = prune_backups(options, history, preview(args))
     output(result, args)
     return int(isinstance(result, dict) and result.get("status") == "partial")

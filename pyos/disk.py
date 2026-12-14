@@ -2,14 +2,21 @@ from pathlib import Path
 
 import psutil
 
-from scripts.common import output
+from .common import output
+
+
+def volume_path(path):
+    path = Path(path).expanduser().resolve(strict=True)
+    return path if path.is_dir() else path.parent
 
 
 def usage(path):
-    path = Path(path).expanduser().resolve(strict=True)
+    path = volume_path(path)
     space = psutil.disk_usage(str(path))
-    return {"path": str(path), "total_bytes": space.total, "used_bytes": space.used,
-            "free_bytes": space.free, "percent": space.percent}
+    return {
+        "path": str(path), "total_bytes": space.total, "used_bytes": space.used,
+        "free_bytes": space.free, "percent": space.percent,
+    }
 
 
 def volumes():
